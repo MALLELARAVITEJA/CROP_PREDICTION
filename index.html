@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Crop Prediction using Tabular Transformers</title>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+<style>
+:root{--sky:#87ceeb;--black:#05080c;--card:#fff;--ink:#05080c;--line:#b7d9ea;--soft:#e3f4fc}
+*{box-sizing:border-box}
+body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--sky);color:var(--ink);margin:0;line-height:1.5}
+header{background:var(--black);color:#fff;padding:34px 20px 26px;border-bottom:5px solid #38bdf8}
+.wrap{max-width:1050px;margin:0 auto}
+h1{margin:0;font-size:clamp(24px,5vw,34px);line-height:1.2}
+header p{margin:8px 0 0;color:#cdefff}
+.info{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px 20px;margin:24px 0 0;padding-top:18px;border-top:1px solid #24506a}
+.info dt{font-size:13px;color:var(--sky)}
+.info dd{margin:2px 0 0;font-weight:600}
+main{padding:20px}
+.tab,.run{padding:10px 18px;border:2px solid var(--black);border-radius:8px;font:600 14px inherit;font-family:inherit;cursor:pointer}
+.run{background:var(--black);color:var(--sky);margin-top:16px}
+.tab{background:transparent;color:var(--black);margin:0 8px 14px 0}
+.tab.active{background:var(--black);color:var(--sky)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid #0369a1;outline-offset:2px}
+.panel{background:var(--card);border-radius:12px;padding:22px;box-shadow:0 8px 24px rgba(5,8,12,.15)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-top:14px}
+label{font-size:13px;font-weight:600}
+input,select{display:block;width:100%;padding:10px;margin-top:5px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
+.result{margin-top:16px;padding:16px;background:var(--black);color:#fff;border-left:6px solid var(--sky);border-radius:8px;font-weight:700}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;margin-top:12px;font-size:13px}
+th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+th{background:var(--soft)}
+#status{font-weight:600;margin-top:0}
+header{text-align:center}
+h1{font-size:clamp(28px,5.5vw,44px);font-weight:800;color:var(--sky);text-shadow:0 0 18px rgba(56,189,248,.55)}
+.sub{font-size:clamp(16px,2.5vw,20px);font-weight:600;color:#fff;margin-top:12px}
+.info{display:flex;flex-wrap:wrap;justify-content:space-between;text-align:left}
+@media(min-width:800px){.info{flex-wrap:nowrap}.info dd{white-space:nowrap}}
+#status{display:none}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>Crop Prediction using Tabular Transformers</h1>
+    <p class="sub">Smart crop selection based on soil health and weather conditions</p>
+    <p>Enter soil and weather values to get a suggested crop. The model runs entirely in your browser.</p>
+    <dl class="info">
+      <div><dt>Name</dt><dd>Mallela Raviteja</dd></div>
+      <div><dt>Hall ticket number</dt><dd>24W51A0596</dd></div>
+      <div><dt>Department</dt><dd>CSE</dd></div>
+      <div><dt>Section</dt><dd>B</dd></div>
+      <div><dt>College</dt><dd>Viswam Engineering College</dd></div>
+    </dl>
+  </div>
+</header>
+
+<main class="wrap">
+  <p id="status">Loading model…</p>
+  <button class="tab active" onclick="showTab(0)">Enter values</button>
+  <button class="tab" onclick="showTab(1)">Upload CSV</button>
+
+  <section class="panel">
+    <label>Choose a sample, or type your own values
+      <select id="sample" onchange="fillSample()"></select></label>
+    <div class="grid" id="fields"></div>
+    <button class="run" onclick="predictSingle()" disabled>Predict crop</button>
+    <div id="singleOut" aria-live="polite"></div>
+  </section>
+
+  <section class="panel" hidden>
+    <label>Upload a CSV, or leave empty to use the test data
+      <input type="file" id="csvFile" accept=".csv"></label>
+    <button class="run" onclick="predictCSV()" disabled>Predict CSV</button>
+    <div id="csvOut" class="scroll" aria-live="polite"></div>
+  </section>
+</main>
+
+<script>
+// Change these if your files have different names
+const MODEL_FILE = 'model.onnx';
+const CONFIG_FILE = 'config.json';
+const SAMPLE_FILE = 'test_crop.csv';
+
+let session, cfg, samples = [];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const pct = p => (p * 100).toFixed(2) + '%';
+const message = text => `<div class="result">${esc(text)}</div>`;
+
+function showTab(i) {
+  document.querySelectorAll('.tab').forEach((b, k) => b.classList.toggle('active', k === i));
+  document.querySelectorAll('.panel').forEach((p, k) => p.hidden = k !== i);
+}
+
+function parseCSV(text) {
+  const rows = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim())
+    .map(l => l.split(',').map(v => v.trim().replace(/^"|"$/g, '')));
+  const [head = [], ...lines] = rows;
+  return lines.map(v => Object.fromEntries(head.map((h, i) => [h, v[i] ?? ''])));
+}
+
+async function predict(row) {
+  const x = Float32Array.from(cfg.features, (f, i) => {
+    const v = String(row[f] ?? '').trim();
+    if (v === '') return cfg.medians[i];   // same median fill as training
+    if (!Number.isFinite(Number(v))) throw new Error(`${f} must be a number, got "${v}"`);
+    return Number(v);
+  });
+  const out = await session.run({ features: new ort.Tensor('float32', x, [1, x.length]) });
+  return Array.from(out.probabilities.data)
+    .map((p, i) => ({ crop: cfg.classes[i], p }))
+    .sort((a, b) => b.p - a.p)
+    .slice(0, 3);
+}
+
+function fillSample() {
+  const row = samples[$('sample').value] || {};
+  cfg.features.forEach(f => $('f_' + f).value = row[f] ?? '');
+  $('singleOut').innerHTML = '';
+}
+
+async function predictSingle() {
+  try {
+    const row = Object.fromEntries(cfg.features.map(f => [f, $('f_' + f).value]));
+    if (Object.values(row).some(v => v === ''))
+      throw new Error('Fill in all the values with numbers.');
+    const [best, ...others] = await predict(row);
+    $('singleOut').innerHTML = `<div class="result">Recommended crop: ${esc(best.crop)} (${pct(best.p)})<br>
+      <small>Next: ${others.map(o => `${esc(o.crop)} ${pct(o.p)}`).join(', ')}</small></div>`;
+  } catch (e) {
+    $('singleOut').innerHTML = message(e.message);
+  }
+}
+
+async function predictCSV() {
+  const button = document.querySelectorAll('.run')[1];
+  button.disabled = true;
+  try {
+    const file = $('csvFile').files[0];
+    const rows = file ? parseCSV(await file.text()) : samples;
+    if (!rows.length) throw new Error('No data rows. Upload a CSV file with data.');
+    const missing = cfg.features.filter(f => !(f in rows[0]));
+    if (missing.length) throw new Error('Missing columns: ' + missing.join(', '));
+
+    let body = '', correct = 0, labelled = 0;
+    for (const [n, row] of rows.entries()) {   // one row at a time
+      const [top] = await predict(row);
+      const actual = row[cfg.target];
+      if (actual) {
+        labelled++;
+        if (actual.toLowerCase() === String(top.crop).toLowerCase()) correct++;
+      }
+      body += `<tr><td>${n + 1}</td>${cfg.features.map(f => `<td>${esc(row[f])}</td>`).join('')}
+        <td>${esc(actual || '-')}</td><td><b>${esc(top.crop)}</b></td><td>${pct(top.p)}</td></tr>`;
+    }
+    const score = labelled ? message(`Correct: ${correct} of ${labelled} (${pct(correct / labelled)})`) : '';
+    $('csvOut').innerHTML = `${score}<table>
+      <thead><tr><th>#</th>${cfg.features.map(f => `<th>${esc(f)}</th>`).join('')}
+      <th>Actual</th><th>Prediction</th><th>Confidence</th></tr></thead>
+      <tbody>${body}</tbody></table>`;
+  } catch (e) {
+    $('csvOut').innerHTML = message(e.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function load(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Could not load ${url} (${res.status})`);
+  return res;
+}
+
+async function init() {
+  try {
+    cfg = await (await load(CONFIG_FILE)).json();
+    session = await ort.InferenceSession.create(MODEL_FILE);
+    samples = parseCSV(await (await load(SAMPLE_FILE)).text());
+
+    $('fields').innerHTML = cfg.features.map(f =>
+      `<label>${esc(f)}<input type="number" step="any" id="f_${esc(f)}"></label>`).join('');
+    $('sample').innerHTML = samples.map((row, i) =>
+      `<option value="${i}">Sample ${i + 1}${row[cfg.target] ? ' - ' + esc(row[cfg.target]) : ''}</option>`).join('');
+    fillSample();
+
+    document.querySelectorAll('.run').forEach(b => b.disabled = false);
+    $('status').textContent = 'Model ready';
+  } catch (e) {
+    $('status').textContent = 'Could not start: ' + e.message;
+  }
+}
+init();
+</script>
+</body>
+</html>
