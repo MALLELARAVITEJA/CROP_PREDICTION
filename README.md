@@ -1,5 +1,5 @@
 ---
-title: CROUP PREDECTION
+title: CROP PREDECTION
 emoji: 🐢
 colorFrom: gray
 colorTo: purple
